@@ -123,6 +123,7 @@ describe("chat_data budget", () => {
     expect(caption).toContain("You've been added");
     expect(openUrl).toMatch(/^https:\/\/t\.me\/SplitrrBot\/app\?startapp=/);
     expect(caption).toContain(`Open: ${openUrl}`);
+    if (!openUrl) throw new Error("expected added-bill open url");
     expect(buildAddedOpenReplyMarkup(added)).toEqual({
       inline_keyboard: [[{ text: "Open bill", url: openUrl }]],
     });

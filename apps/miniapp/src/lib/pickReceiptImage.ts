@@ -9,6 +9,28 @@
 
 export type ReceiptImageSource = "camera" | "gallery";
 
+/**
+ * Delay after a cancel/return signal so a late `change` can still win.
+ * Some WebViews restore focus (or fire `cancel`) before files are populated.
+ */
+const PICKER_SETTLE_MS = 750;
+
+type TelegramWebAppLike = {
+  platform?: string;
+  onEvent?: (event: string, handler: () => void) => void;
+  offEvent?: (event: string, handler: () => void) => void;
+};
+
+function getTelegramWebApp(): TelegramWebAppLike | undefined {
+  try {
+    return (
+      window as unknown as { Telegram?: { WebApp?: TelegramWebAppLike } }
+    ).Telegram?.WebApp;
+  } catch {
+    return undefined;
+  }
+}
+
 function createFileInput(opts: {
   capture?: "environment";
 }): HTMLInputElement {
@@ -29,48 +51,112 @@ function createFileInput(opts: {
 }
 
 function pickViaFileInput(source: ReceiptImageSource): Promise<File | null> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const input = createFileInput(
       source === "camera" ? { capture: "environment" } : {},
     );
     let settled = false;
+    let settleTimer: ReturnType<typeof setTimeout> | undefined;
+    let sawPickerInterrupt = false;
+    const telegram = getTelegramWebApp();
+
+    const currentFile = (): File | null => input.files?.[0] ?? null;
+
     const finish = (file: File | null) => {
       if (settled) return;
       settled = true;
       cleanup();
       resolve(file);
     };
+
+    const settleFromPickerState = () => {
+      if (settled) return;
+      finish(currentFile());
+    };
+
+    const scheduleSettleCheck = () => {
+      if (settled) return;
+      if (settleTimer !== undefined) {
+        clearTimeout(settleTimer);
+      }
+      settleTimer = setTimeout(() => {
+        settleTimer = undefined;
+        settleFromPickerState();
+      }, PICKER_SETTLE_MS);
+    };
+
     const onChange = () => {
-      const file = input.files?.[0] ?? null;
-      finish(file);
+      finish(currentFile());
     };
-    const onFocus = () => {
-      // If the user cancels the picker, change may never fire.
-      window.setTimeout(() => {
-        if (!settled && (!input.files || input.files.length === 0)) {
-          finish(null);
-        }
-      }, 750);
+
+    const onCancel = () => {
+      // `cancel` is the reliable dismiss signal on modern Chromium/WebKit
+      // (including many Telegram WebViews). Prefer a file if `change` races in.
+      scheduleSettleCheck();
     };
+
+    const onWindowBlur = () => {
+      sawPickerInterrupt = true;
+    };
+
+    const onWindowFocus = () => {
+      // Desktop browsers often skip `cancel`/`change` and only restore focus.
+      scheduleSettleCheck();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        sawPickerInterrupt = true;
+        return;
+      }
+      if (sawPickerInterrupt) scheduleSettleCheck();
+    };
+
+    const onPageShow = () => {
+      if (sawPickerInterrupt) scheduleSettleCheck();
+    };
+
+    const onTelegramActivated = () => {
+      // Mini App 8.0+: native picker can deactivate then reactivate the WebView
+      // without a window focus event.
+      scheduleSettleCheck();
+    };
+
     const cleanup = () => {
+      if (settleTimer !== undefined) {
+        clearTimeout(settleTimer);
+        settleTimer = undefined;
+      }
       input.removeEventListener("change", onChange);
-      window.removeEventListener("focus", onFocus);
+      input.removeEventListener("cancel", onCancel);
+      window.removeEventListener("blur", onWindowBlur);
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onPageShow);
+      telegram?.offEvent?.("activated", onTelegramActivated);
       input.remove();
     };
+
     input.addEventListener("change", onChange);
-    window.addEventListener("focus", onFocus);
-    input.click();
+    input.addEventListener("cancel", onCancel);
+    window.addEventListener("blur", onWindowBlur);
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onPageShow);
+    telegram?.onEvent?.("activated", onTelegramActivated);
+
+    try {
+      input.click();
+    } catch (err) {
+      cleanup();
+      reject(err);
+    }
   });
 }
 
 function telegramPlatform(): string {
   try {
-    const wa = (
-      window as unknown as {
-        Telegram?: { WebApp?: { platform?: string } };
-      }
-    ).Telegram?.WebApp;
-    return (wa?.platform ?? "").toLowerCase();
+    return (getTelegramWebApp()?.platform ?? "").toLowerCase();
   } catch {
     return "";
   }
