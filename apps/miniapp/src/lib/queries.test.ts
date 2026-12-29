@@ -96,6 +96,26 @@ describe("bill caches", () => {
     expect(findBillInHistoryCache(qc, "zzz")).toBeUndefined();
   });
 
+  test("marking the new payer paid leaves the previous payer paid", () => {
+    const qc = new QueryClient();
+    qc.setQueryData(queryKeys.bill("a"), bill("a", { status: "pending" }));
+    qc.setQueryData<PaymentStatusData>(queryKeys.paymentStatus("a"), {
+      members: [
+        { name: "Ann", paid: true },
+        { name: "Bob", paid: false },
+      ],
+    });
+    applyPaidToggleToCaches(qc, "a", "Bob", true, ["Ann", "Bob"]);
+    const paid = paidNamesFrom(
+      qc.getQueryData<PaymentStatusData>(queryKeys.paymentStatus("a")),
+    );
+    expect(paid.has("Ann")).toBe(true);
+    expect(paid.has("Bob")).toBe(true);
+    expect(qc.getQueryData<BillDetails>(queryKeys.bill("a"))?.status).toBe(
+      "completed",
+    );
+  });
+
   test("applyPaidToggleToCaches completes the bill when everyone paid, and reverts", () => {
     const qc = new QueryClient();
     qc.setQueryData(queryKeys.bill("a"), bill("a", { status: "pending" }));

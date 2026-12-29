@@ -93,13 +93,18 @@ export function useBillMutations(base: string, billId: string) {
       name: string;
       isSelf: boolean;
       payload: UpdateBillBody;
+      membersOrdered: string[];
     }) => {
       if (!base) return;
       await updateBillDetails(base, billId, v.payload);
     },
     onMutate: async (v) => {
       await qc.cancelQueries({ queryKey: queryKeys.bill(billId) });
+      await qc.cancelQueries({ queryKey: queryKeys.paymentStatus(billId) });
       const prev = qc.getQueryData<BillDetails>(queryKeys.bill(billId));
+      const prevPayment = qc.getQueryData(queryKeys.paymentStatus(billId));
+      const prevStatus = prev?.status;
+      const prevSettled = prev?.settled;
       patchBillCaches(qc, billId, (b) => ({
         ...b,
         paidByName: v.name,
@@ -108,15 +113,28 @@ export function useBillMutations(base: string, billId: string) {
         // the refetch in onSettled brings the new payer's own details.
         paymentDetails: null,
       }));
+      applyPaidToggleToCaches(qc, billId, v.name, true, v.membersOrdered);
       return {
         paidByName: prev?.paidByName,
         isCurrentUserPayer: prev?.isCurrentUserPayer,
         paymentDetails: prev?.paymentDetails,
+        paymentStatus: prevPayment,
+        status: prevStatus,
+        settled: prevSettled,
       };
     },
     onError: (_e, _v, ctx) => {
       if (!ctx) return;
-      patchBillCaches(qc, billId, (b) => ({ ...b, ...ctx }));
+      patchBillCaches(qc, billId, (b) => ({
+        ...b,
+        paidByName: ctx.paidByName,
+        isCurrentUserPayer: ctx.isCurrentUserPayer,
+        paymentDetails: ctx.paymentDetails,
+        ...(ctx.status ? { status: ctx.status, settled: ctx.settled ?? false } : {}),
+      }));
+      if (ctx.paymentStatus !== undefined) {
+        qc.setQueryData(queryKeys.paymentStatus(billId), ctx.paymentStatus);
+      }
     },
     // The new payer's payment details only come from the server.
     onSettled: () => invalidateBillData(qc, billId),

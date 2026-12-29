@@ -46,6 +46,14 @@ import {
   statusAfterOpenWithMembers,
   statusFromPaymentChecklist
 } from "./billStatus";
+import {
+  authorizeBillCreator,
+  authorizeBillParticipant,
+  viewerIsBillCreator,
+  type BillAccessResult
+} from "./billAccess";
+import { listVisibleGroupHistory } from "./groupHistory";
+import { markPayerSharePaid } from "./payerPayment";
 import { notifyNewlyAddedMembers } from "./widgets/notifyAdded";
 
 const db = createDb(env.SQLITE_PATH);
@@ -435,6 +443,60 @@ function resolvePaidByInternalUserIdFromName(input: {
   return row?.id ?? null;
 }
 
+function billAccessResponse(
+  c: { json: (body: unknown, status?: number) => Response },
+  result: BillAccessResult
+): Response | null {
+  if (result.ok) return null;
+  return c.json({ error: result.error }, result.status);
+}
+
+function requireBillParticipant(
+  c: {
+    get: (key: "telegramUser" | "authMode") => unknown;
+    json: (body: unknown, status?: number) => Response;
+  },
+  billId: string
+): Response | null {
+  return billAccessResponse(
+    c,
+    authorizeBillParticipant({
+      db,
+      billId,
+      viewer: c.get("telegramUser") as {
+        id: number;
+        first_name?: string;
+        last_name?: string;
+        username?: string;
+      } | null,
+      authMode: c.get("authMode") as "init_data" | "dev_bypass" | "cron"
+    })
+  );
+}
+
+function requireBillCreator(
+  c: {
+    get: (key: "telegramUser" | "authMode") => unknown;
+    json: (body: unknown, status?: number) => Response;
+  },
+  billId: string
+): Response | null {
+  return billAccessResponse(
+    c,
+    authorizeBillCreator({
+      db,
+      billId,
+      viewer: c.get("telegramUser") as {
+        id: number;
+        first_name?: string;
+        last_name?: string;
+        username?: string;
+      } | null,
+      authMode: c.get("authMode") as "init_data" | "dev_bypass" | "cron"
+    })
+  );
+}
+
 function paymentDetailsForUserId(userId: number | null): string | null {
   if (userId == null) return null;
   const payer = db
@@ -526,6 +588,14 @@ app.post("/api/bills", async (c) => {
       currency: body.currency
     });
 
+    markPayerSharePaid(
+      db,
+      billId,
+      createdByInternalId != null
+        ? displayNameForInternalUserId(createdByInternalId)
+        : null
+    );
+
     return c.json({ billId, groupId });
   } catch (err) {
     const anyErr = err as { code?: string; message?: string; name?: string };
@@ -565,6 +635,8 @@ app.post("/api/bills/:billId/receipt", async (c) => {
   }
 
   const billId = c.req.param("billId");
+  const deniedUpload = requireBillCreator(c, billId);
+  if (deniedUpload) return deniedUpload;
   // Auth middleware may have already parsed multipart to read initData.
   const cached = c.get("parsedMultipart");
   let file: unknown = cached?.file ?? null;
@@ -644,6 +716,8 @@ app.post("/api/bills/:billId/ocr", async (c) => {
   }
 
   const billId = c.req.param("billId");
+  const deniedOcr = requireBillCreator(c, billId);
+  if (deniedOcr) return deniedOcr;
   let body: { storageKey?: string; imageUrl?: string } = {};
   try {
     body = await c.req.json();
@@ -858,6 +932,8 @@ app.post("/api/bills/:billId/ocr", async (c) => {
 
 app.post("/api/bills/:billId/assignments", async (c) => {
   const billId = c.req.param("billId");
+  const deniedAssign = requireBillCreator(c, billId);
+  if (deniedAssign) return deniedAssign;
   const body = await c.req.json<{
     itemId: string;
     members: Array<{ userId: number; weight: number }>;
@@ -881,6 +957,8 @@ app.post("/api/bills/:billId/assignments", async (c) => {
 
 app.get("/api/bills/:billId", (c) => {
   const billId = c.req.param("billId");
+  const deniedGet = requireBillParticipant(c, billId);
+  if (deniedGet) return deniedGet;
   const session = db
     .query(
       `SELECT id, title, status, currency, bill_date, place,
@@ -915,6 +993,9 @@ app.get("/api/bills/:billId", (c) => {
     authUser,
     paidByUserId,
   });
+  const isCurrentUserCreator =
+    c.get("authMode") === "dev_bypass" ||
+    viewerIsBillCreator(db, billId, authUser);
 
   const items = db
     .query(
@@ -1060,6 +1141,8 @@ app.get("/api/bills/:billId", (c) => {
     paymentDetails,
     /** True when the authenticated viewer is the payer (can edit payment details). */
     isCurrentUserPayer,
+    /** True when the authenticated viewer created the bill (can edit/delete). */
+    isCurrentUserCreator,
   });
 });
 
@@ -1098,6 +1181,8 @@ app.patch("/api/me/payment-details", async (c) => {
 
 app.patch("/api/bills/:billId", async (c) => {
   const billId = c.req.param("billId");
+  const deniedPatch = requireBillCreator(c, billId);
+  if (deniedPatch) return deniedPatch;
   const body = await c.req.json<{
     title?: string;
     billDate?: string;
@@ -1381,11 +1466,21 @@ app.patch("/api/bills/:billId", async (c) => {
     }
   }
 
+  const paidByNameForMark =
+    body.paidByName === undefined
+      ? null
+      : body.paidByName == null
+        ? null
+        : String(body.paidByName);
+  markPayerSharePaid(db, billId, paidByNameForMark);
+
   return c.json({ ok: true });
 });
 
 app.delete("/api/bills/:billId", (c) => {
   const billId = c.req.param("billId");
+  const deniedDelete = requireBillCreator(c, billId);
+  if (deniedDelete) return deniedDelete;
   const deleted = db
     .query("DELETE FROM bill_sessions WHERE id = ?1")
     .run(billId);
@@ -1418,6 +1513,9 @@ app.post("/api/bills/:billId/announce", async (c) => {
   if (!bill) {
     return c.json({ error: "Bill not found" }, 404);
   }
+
+  const deniedAnnounce = requireBillCreator(c, billId);
+  if (deniedAnnounce) return deniedAnnounce;
 
   if (!bill.telegramChatId?.trim()) {
     return c.json({ error: "group_chat_missing" }, 400);
@@ -1620,6 +1718,8 @@ app.post("/api/settlements/:settlementId/paid", (c) => {
 
 app.get("/api/bills/:billId/payment-status", (c) => {
   const billId = c.req.param("billId");
+  const deniedStatusGet = requireBillParticipant(c, billId);
+  if (deniedStatusGet) return deniedStatusGet;
   const membersFromSession = db
     .query(
       `SELECT member_name, created_at
@@ -1693,6 +1793,8 @@ app.get("/api/bills/:billId/payment-status", (c) => {
 
 app.post("/api/bills/:billId/payment-status", async (c) => {
   const billId = c.req.param("billId");
+  const deniedStatusPost = requireBillParticipant(c, billId);
+  if (deniedStatusPost) return deniedStatusPost;
   const body = await c.req.json<{ name?: string; paid?: boolean }>();
   const name = sanitizeUserText(body.name, TEXT_LIMITS.memberName);
   if (!name) {
@@ -1868,7 +1970,14 @@ function mapHistoryRows(
     bill_date: string;
     place: string | null;
     created_at: string;
-  }>
+  }>,
+  viewer: {
+    id: number;
+    first_name?: string;
+    last_name?: string;
+    username?: string;
+  } | null,
+  authMode: "init_data" | "dev_bypass" | "cron"
 ) {
   const membersByBill = loadMembersByBillIds(rows.map((row) => row.id));
   return rows.map((row) => {
@@ -1883,45 +1992,29 @@ function mapHistoryRows(
       settled: status === "completed",
       createdAt: row.created_at,
       members: membersByBill.get(row.id) ?? [],
+      isCurrentUserCreator:
+        authMode === "dev_bypass" || viewerIsBillCreator(db, row.id, viewer),
     };
   });
 }
 
 app.get("/api/groups/:groupId/history", (c) => {
   const groupId = c.req.param("groupId");
-  // Query param is Telegram user id; column stores internal users.id.
   const createdByTelegramRaw = c.req.query("createdByUserId");
   const createdByTelegram = createdByTelegramRaw
     ? Number(createdByTelegramRaw)
     : null;
-  const createdByInternal = resolveInternalUserIdFromTelegram(
-    Number.isFinite(createdByTelegram) ? createdByTelegram : null
-  );
-  const rows = db
-    .query(
-      `SELECT id, title, status, currency, bill_date, place, created_at
-       FROM bill_sessions
-       WHERE group_id = ?1
-         AND (?2 IS NULL OR created_by_user_id = ?2)
-       ORDER BY created_at DESC
-       LIMIT 100`
-    )
-    .all(
-      Number(groupId),
-      createdByTelegramRaw && createdByInternal == null
-        ? -1 // filter requested but user unknown → empty
-        : createdByInternal
-    ) as Array<{
-    id: string;
-    title: string;
-    status: string;
-    currency: string;
-    bill_date: string;
-    place: string | null;
-    created_at: string;
-  }>;
+  const rows = listVisibleGroupHistory(db, {
+    groupId: Number(groupId),
+    viewer: c.get("telegramUser"),
+    authMode: c.get("authMode"),
+    createdByRequested: Boolean(createdByTelegramRaw),
+    createdByTelegramId: Number.isFinite(createdByTelegram)
+      ? createdByTelegram
+      : null
+  });
   return c.json({
-    bills: mapHistoryRows(rows),
+    bills: mapHistoryRows(rows, c.get("telegramUser"), c.get("authMode")),
   });
 });
 
@@ -1931,9 +2024,6 @@ app.get("/api/groups/by-telegram-chat/:telegramChatId/history", (c) => {
   const createdByTelegram = createdByTelegramRaw
     ? Number(createdByTelegramRaw)
     : null;
-  const createdByInternal = resolveInternalUserIdFromTelegram(
-    Number.isFinite(createdByTelegram) ? createdByTelegram : null
-  );
 
   const group = db
     .query("SELECT id FROM groups WHERE telegram_chat_id = ?1")
@@ -1943,30 +2033,18 @@ app.get("/api/groups/by-telegram-chat/:telegramChatId/history", (c) => {
     return c.json({ bills: [] });
   }
 
-  const rows = db
-    .query(
-      `SELECT id, title, status, currency, bill_date, place, created_at
-       FROM bill_sessions
-       WHERE group_id = ?1
-         AND (?2 IS NULL OR created_by_user_id = ?2)
-       ORDER BY created_at DESC
-       LIMIT 100`
-    )
-    .all(
-      group.id,
-      createdByTelegramRaw && createdByInternal == null ? -1 : createdByInternal
-    ) as Array<{
-    id: string;
-    title: string;
-    status: string;
-    currency: string;
-    bill_date: string;
-    place: string | null;
-    created_at: string;
-  }>;
+  const rows = listVisibleGroupHistory(db, {
+    groupId: group.id,
+    viewer: c.get("telegramUser"),
+    authMode: c.get("authMode"),
+    createdByRequested: Boolean(createdByTelegramRaw),
+    createdByTelegramId: Number.isFinite(createdByTelegram)
+      ? createdByTelegram
+      : null
+  });
 
   return c.json({
-    bills: mapHistoryRows(rows),
+    bills: mapHistoryRows(rows, c.get("telegramUser"), c.get("authMode")),
   });
 });
 
@@ -2064,6 +2142,8 @@ app.get("/api/groups/by-telegram-chat/:telegramChatId/roster", async (c) => {
 
 app.get("/api/bills/:billId/export.csv", (c) => {
   const billId = c.req.param("billId");
+  const deniedExport = requireBillParticipant(c, billId);
+  if (deniedExport) return deniedExport;
   const rows = db
     .query(
       `SELECT i.name, i.qty, i.unit_price_cents, i.total_price_cents

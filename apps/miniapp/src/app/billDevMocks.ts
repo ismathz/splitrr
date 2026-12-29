@@ -71,6 +71,7 @@ export const mockBills: BillDetails[] = import.meta.env.DEV
         paidByName: "Alice",
         paymentDetails: "Venmo @alice",
         isCurrentUserPayer: true,
+        isCurrentUserCreator: true,
       },
       {
         id: "bill-1002",
@@ -95,6 +96,7 @@ export const mockBills: BillDetails[] = import.meta.env.DEV
             assignees: ["Alice", "Bob"],
           },
         ],
+        isCurrentUserCreator: true,
       },
     ]
   : [];

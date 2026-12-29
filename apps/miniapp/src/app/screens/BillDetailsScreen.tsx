@@ -226,6 +226,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
     [billId],
   );
   const bill = serverBill ?? mockBill;
+  const canEditBill = bill?.isCurrentUserCreator === true;
 
   const navigate = useNavigate();
 
@@ -314,7 +315,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
   }, [billId]);
 
   const selectPaidBy = async (name: string) => {
-    if (!bill || isPlaceholder || !splitbotApiBase) return;
+    if (!bill || isPlaceholder || !splitbotApiBase || !canEditBill) return;
     const current = (bill.paidByName ?? "").trim().toLowerCase();
     if (name.toLowerCase() === current) {
       setIsPaidByDialogOpen(false);
@@ -331,6 +332,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
         name,
         isSelf,
         payload: billUpdatePayload(bill, membersOrdered, { paidByName: name }),
+        membersOrdered,
       });
     } catch (e) {
       setPaymentToastMessage(toUserFriendlyErrorMessage(e));
@@ -350,7 +352,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
   };
 
   const saveBillTitle = async () => {
-    if (!bill || isPlaceholder) return;
+    if (!bill || isPlaceholder || !canEditBill) return;
     const nextTitle = draftTitle.trim() || "Untitled bill";
     setIsEditingTitle(false);
     setTitleSaveError(null);
@@ -482,7 +484,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
     );
   }
 
-  if (isEditMode) {
+  if (isEditMode && canEditBill) {
     return (
       <BillEditor
         mode={{
@@ -522,16 +524,18 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
           >
             <Icon name="IconArrowLeft" size={20} />
           </Button>
-          <Button
-            variant="outline"
-            onClick={() => setIsEditMode(true)}
-            disabled={isPlaceholder}
-            className="w-max"
-          >
-            Edit
-          </Button>
+          {canEditBill ? (
+            <Button
+              variant="outline"
+              onClick={() => setIsEditMode(true)}
+              disabled={isPlaceholder}
+              className="w-max"
+            >
+              Edit
+            </Button>
+          ) : null}
 
-          {canShareToGroup && splitbotApiBase ? (
+          {canEditBill && canShareToGroup && splitbotApiBase ? (
             <Button
               variant="outline"
               onClick={handleShareToGroup}
@@ -542,32 +546,34 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
             </Button>
           ) : null}
 
-          <div className="ml-auto">
-            <Popover
-              open={isActionsPopoverOpen}
-              onOpenChange={(nextOpen) => setIsActionsPopoverOpen(nextOpen)}
-            >
-              <PopoverTrigger
-                render={<Button variant="outline" size="icon" />}
-                aria-label="Open bill actions"
+          {canEditBill ? (
+            <div className="ml-auto">
+              <Popover
+                open={isActionsPopoverOpen}
+                onOpenChange={(nextOpen) => setIsActionsPopoverOpen(nextOpen)}
               >
-                <Icon name="IconDotGrid1x3Vertical" size={20} />
-              </PopoverTrigger>
-              <PopoverContent className="w-40 p-1">
-                <Button
-                  variant="ghost"
-                  className="w-full justify-start text-destructive hover:text-destructive"
-                  onClick={() => {
-                    setDeleteBillError(null);
-                    setIsActionsPopoverOpen(false);
-                    setIsDeleteDialogOpen(true);
-                  }}
+                <PopoverTrigger
+                  render={<Button variant="outline" size="icon" />}
+                  aria-label="Open bill actions"
                 >
-                  Delete
-                </Button>
-              </PopoverContent>
-            </Popover>
-          </div>
+                  <Icon name="IconDotGrid1x3Vertical" size={20} />
+                </PopoverTrigger>
+                <PopoverContent className="w-40 p-1">
+                  <Button
+                    variant="ghost"
+                    className="w-full justify-start text-destructive hover:text-destructive"
+                    onClick={() => {
+                      setDeleteBillError(null);
+                      setIsActionsPopoverOpen(false);
+                      setIsDeleteDialogOpen(true);
+                    }}
+                  >
+                    Delete
+                  </Button>
+                </PopoverContent>
+              </Popover>
+            </div>
+          ) : null}
         </div>
         {announceError ? (
           <p className="text-sm text-destructive">{announceError}</p>
@@ -576,7 +582,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
 
       <div className="space-y-4">
         <div className="min-w-0 space-y-1">
-          {isEditingTitle ? (
+          {isEditingTitle && canEditBill ? (
             <Input
               autoFocus
               variant="title"
@@ -596,7 +602,7 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
               className="h-11 text-2xl"
               aria-label="Bill title"
             />
-          ) : (
+          ) : canEditBill ? (
             <button
               type="button"
               className="text-left"
@@ -610,6 +616,10 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
                 {bill.title}
               </CardTitle>
             </button>
+          ) : (
+            <CardTitle className="text-2xl font-medium tracking-[-0.02em]">
+              {bill.title}
+            </CardTitle>
           )}
           {titleSaveError ? (
             <p className="text-sm text-destructive">{titleSaveError}</p>
@@ -806,15 +816,17 @@ export function BillDetailsScreen({ billId }: { billId: string }) {
                     </span>
                   )}
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="shrink-0"
-                  disabled={isSavingPaidBy}
-                  onClick={() => setIsPaidByDialogOpen(true)}
-                >
-                  {isSavingPaidBy ? "Updating…" : "Update"}
-                </Button>
+                {canEditBill ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="shrink-0"
+                    disabled={isSavingPaidBy}
+                    onClick={() => setIsPaidByDialogOpen(true)}
+                  >
+                    {isSavingPaidBy ? "Updating…" : "Update"}
+                  </Button>
+                ) : null}
               </div>
             ) : null}
 

@@ -46,7 +46,7 @@ export function BillHistoryScreen() {
           <CardDescription>
             {showingDevMocks
               ? "Dev mock history (VITE_SPLITBOT_USE_MOCK_DATA)."
-              : "Full bill history for this chat."}
+              : "Bills you’re part of in this chat."}
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" onClick={() => navigate({ to: "/" })}>

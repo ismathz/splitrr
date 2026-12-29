@@ -37,6 +37,7 @@ type ApiBillDetails = {
   paidByName?: string | null;
   paymentDetails?: string | null;
   isCurrentUserPayer?: boolean;
+  isCurrentUserCreator?: boolean;
 };
 
 type ApiBillHistoryEntry = {
@@ -130,11 +131,15 @@ function seedIfNeeded(): void {
       paidByName: bill.paidByName ?? bill.members?.[0] ?? "Alice",
       paymentDetails: bill.paymentDetails ?? null,
       isCurrentUserPayer: bill.isCurrentUserPayer ?? true,
+      isCurrentUserCreator: bill.isCurrentUserCreator ?? true,
       createdAt: `${bill.billDate}T12:00:00.000Z`,
     });
+    const payerName = (bill.paidByName ?? bill.members?.[0] ?? "Alice").trim();
     if (bill.settled) {
       const members = bill.members ?? mockMembers.slice(0, 4);
       paidByBill.set(bill.id, new Set(members));
+    } else if (payerName) {
+      paidByBill.set(bill.id, new Set([payerName]));
     }
   }
 }
@@ -207,9 +212,10 @@ export async function mockCreateBillSession(body: {
     paidByName: mockMembers[0] ?? "Alice",
     paymentDetails: mockViewerPaymentDetails,
     isCurrentUserPayer: true,
+    isCurrentUserCreator: true,
     createdAt: new Date().toISOString(),
   });
-  paidByBill.set(billId, new Set());
+  paidByBill.set(billId, new Set([mockMembers[0] ?? "Alice"]));
   return { billId, groupId: 1 };
 }
 
@@ -285,6 +291,7 @@ export async function mockGetGroupHistoryByTelegramChatId(): Promise<{
       settled: bill.settled,
       createdAt: bill.createdAt,
       members: bill.members ?? [],
+      isCurrentUserCreator: bill.isCurrentUserCreator ?? true,
     }));
   return { bills: billsList };
 }
@@ -366,6 +373,15 @@ export async function mockUpdateBillDetails(
       body.paidByName === bill.members?.[0];
     if (bill.isCurrentUserPayer) {
       bill.paymentDetails = mockViewerPaymentDetails;
+    }
+    const nextPayer = body.paidByName?.trim();
+    if (nextPayer) {
+      let paid = paidByBill.get(billId);
+      if (!paid) {
+        paid = new Set();
+        paidByBill.set(billId, paid);
+      }
+      paid.add(nextPayer);
     }
   }
   if (body.members) {

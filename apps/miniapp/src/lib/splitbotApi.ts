@@ -279,6 +279,8 @@ export type ApiBillDetails = {
   paymentDetails?: string | null;
   /** True when the authenticated viewer is the payer. */
   isCurrentUserPayer?: boolean;
+  /** True when the authenticated viewer created the bill. */
+  isCurrentUserCreator?: boolean;
 };
 
 export type ApiBillHistoryEntry = {
@@ -292,6 +294,8 @@ export type ApiBillHistoryEntry = {
   createdAt?: string;
   /** Participants for history avatar stacks. */
   members?: string[];
+  /** True when the authenticated viewer created the bill. */
+  isCurrentUserCreator?: boolean;
 };
 
 export type ApiBillPaymentStatusMember = {

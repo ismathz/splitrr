@@ -59,4 +59,6 @@ export type BillDetails = {
   paymentDetails?: string | null;
   /** True when the viewer is the payer (can edit payment details). */
   isCurrentUserPayer?: boolean;
+  /** True when the viewer created the bill (can edit or delete). */
+  isCurrentUserCreator?: boolean;
 };
